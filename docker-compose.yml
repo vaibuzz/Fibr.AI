@@ -1,0 +1,75 @@
+version: '3.8'
+
+# fibr.ai Webhook Delivery Service
+# Run: docker-compose up --build
+# Dashboard: http://localhost:3000
+# API docs:  http://localhost:8000/docs
+
+services:
+
+  # ── PostgreSQL ────────────────────────────────────────────────────────────
+  postgres:
+    image: postgres:15
+    environment:
+      POSTGRES_DB: webhooks
+      POSTGRES_USER: user
+      POSTGRES_PASSWORD: password
+    ports:
+      - "5432:5432"
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+
+  # ── Redis ─────────────────────────────────────────────────────────────────
+  redis:
+    image: redis:7
+    ports:
+      - "6379:6379"
+
+  # ── Backend API ───────────────────────────────────────────────────────────
+  # entrypoint.sh: waits for postgres+redis → alembic upgrade head →
+  #                python -m app.seed → uvicorn app.main:app
+  backend:
+    build: ./backend
+    ports:
+      - "8000:8000"
+    environment:
+      DATABASE_URL: postgresql+asyncpg://user:password@postgres:5432/webhooks
+      REDIS_URL: redis://redis:6379
+      SECRET_KEY: change-me-in-production
+      MAX_RETRY_ATTEMPTS: 5
+      DELIVERY_TIMEOUT_SECONDS: 10
+    depends_on:
+      - postgres
+      - redis
+
+  # ── ARQ Worker ────────────────────────────────────────────────────────────
+  # worker-entrypoint.sh: waits for postgres+redis → alembic upgrade head
+  #                        → python -m arq app.worker.WorkerSettings
+  # No exposed port — only reads from Redis and writes to Postgres.
+  worker:
+    build: ./backend
+    command: ["./worker-entrypoint.sh"]
+    environment:
+      DATABASE_URL: postgresql+asyncpg://user:password@postgres:5432/webhooks
+      REDIS_URL: redis://redis:6379
+      SECRET_KEY: change-me-in-production
+      MAX_RETRY_ATTEMPTS: 5
+      DELIVERY_TIMEOUT_SECONDS: 10
+    depends_on:
+      - postgres
+      - redis
+
+  # ── React Frontend ────────────────────────────────────────────────────────
+  # VITE_API_URL must be localhost:8000 — the browser runs on the HOST machine,
+  # not inside Docker. Using the service name 'backend:8000' won't resolve.
+  frontend:
+    build: ./frontend
+    ports:
+      - "3000:3000"
+    environment:
+      VITE_API_URL: http://localhost:8000
+    depends_on:
+      - backend
+
+volumes:
+  postgres_data:   # persists PostgreSQL data across container restarts
